@@ -1,0 +1,43 @@
+[Unit]
+Description=Stirling PDF (offline build)
+Documentation=file:/opt/stirling-pdf/app/OFFLINE_BUILD.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=stirling
+Group=stirling
+
+# All persistent state stays inside the data dir: configs/, logs/, customFiles/,
+# pipeline/, tessdata/.
+WorkingDirectory=/opt/stirling-pdf/data
+
+Environment="JAVA_HOME=/opt/jdk-25"
+Environment="JAVA_TOOL_OPTIONS=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
+Environment="SERVER_PORT=8080"
+Environment="SPRING_SERVLET_MULTIPART_MAX_FILE_SIZE=2000MB"
+Environment="SPRING_SERVLET_MULTIPART_MAX_REQUEST_SIZE=2000MB"
+# Keep temp files next to the data dir instead of /tmp (often a small tmpfs).
+Environment="STIRLING_TEMPFILES_DIRECTORY=/opt/stirling-pdf/data/tmp"
+
+# Bind to loopback only: Nginx terminates TLS and enforces authentication. The
+# core flavor has no login of its own, so this must never listen on 0.0.0.0.
+ExecStart=/opt/jdk-25/bin/java -jar /opt/stirling-pdf/app/stirling-pdf-3.5.0.jar \
+    --server.address=127.0.0.1 --server.port=${SERVER_PORT}
+
+Restart=on-failure
+RestartSec=5
+SuccessExitStatus=143
+TimeoutStopSec=60
+
+# Hardening (the app only needs its own data dir)
+NoNewPrivileges=true
+PrivateTmp=false
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/stirling-pdf/data
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

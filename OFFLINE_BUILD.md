@@ -237,6 +237,20 @@ bash offline-build/refresh-patches.sh      # 按路径分组重新生成 patches
 
 ---
 
+## 9. 内网部署
+
+`deploy/` 目录是可直接用的部署套件，完整说明见 **`deploy/DEPLOY_INTRANET.md`**：
+
+| 文件 | 用途 |
+| --- | --- |
+| `deploy/systemd/stirling-pdf.service` | Ubuntu 服务单元（只监听 127.0.0.1，数据/日志/tmp 全在 `/opt/stirling-pdf/data`） |
+| `deploy/nginx/stirling-pdf.conf` | 反代 + Basic Auth + 2000m 上传 + 1200s 超时 |
+| `deploy/windows/install-service.ps1` | Windows 运维机开机自启（计划任务，无需 NSSM） |
+
+**注意**：core flavor 没有登录功能，应用本身任何认证都没有，必须靠 Nginx 那层 Basic Auth（或 AD/LDAP）挡住，并且应用只监听回环地址。
+
+已实测的部署参数：`--server.address=127.0.0.1 --server.port=8090` + `STIRLING_TEMPFILES_DIRECTORY=<data>/tmp` → 进程只 LISTEN `127.0.0.1:8090`，`configs/customFiles/logs/pipeline` 全部生成在工作目录下，`/api/v1/info/status` 返回 UP。
+
 ## 9. 已知限制
 
 * 文档时间戳（TSA）、OneDrive / Google Drive 打开保存、任何云端账号登录：**不可用**（离线版的必然结果）；
