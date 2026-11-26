@@ -147,30 +147,30 @@ class AppConfigTest {
         }
 
         @Test
-        @DisplayName("analyticsEnabled true when premium enabled regardless of system flag")
+        @DisplayName("offline build: analyticsEnabled stays false even with premium enabled")
         void analyticsEnabledViaPremium() {
             applicationProperties.getPremium().setEnabled(true);
-            assertThat(appConfig.analyticsEnabled()).isTrue();
+            assertThat(appConfig.analyticsEnabled()).isFalse();
         }
 
         @Test
-        @DisplayName("analyticsEnabled reflects system flag when premium disabled")
+        @DisplayName("offline build: analyticsEnabled stays false even when the system flag is on")
         void analyticsEnabledViaSystem() {
             applicationProperties.getPremium().setEnabled(false);
             applicationProperties.getSystem().setEnableAnalytics(Boolean.TRUE);
-            assertThat(appConfig.analyticsEnabled()).isTrue();
+            assertThat(appConfig.analyticsEnabled()).isFalse();
             applicationProperties.getSystem().setEnableAnalytics(Boolean.FALSE);
             assertThat(appConfig.analyticsEnabled()).isFalse();
         }
 
         @Test
-        @DisplayName("scarf and posthog beans reflect derived flags")
+        @DisplayName("offline build: scarf and posthog are always disabled")
         void scarfAndPosthog() {
             applicationProperties.getSystem().setEnableAnalytics(Boolean.TRUE);
             applicationProperties.getSystem().setEnableScarf(Boolean.TRUE);
             applicationProperties.getSystem().setEnablePosthog(Boolean.TRUE);
-            assertThat(appConfig.scarfEnabled()).isTrue();
-            assertThat(appConfig.posthogEnabled()).isTrue();
+            assertThat(appConfig.scarfEnabled()).isFalse();
+            assertThat(appConfig.posthogEnabled()).isFalse();
         }
 
         @Test

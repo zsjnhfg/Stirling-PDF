@@ -1,0 +1,117 @@
+diff --git a/app/core/src/main/java/stirling/software/SPDF/controller/api/converters/ConvertWebsiteToPDF.java b/app/core/src/main/java/stirling/software/SPDF/controller/api/converters/ConvertWebsiteToPDF.java
+index 97fc72d..1eda0dc 100644
+--- a/app/core/src/main/java/stirling/software/SPDF/controller/api/converters/ConvertWebsiteToPDF.java
++++ b/app/core/src/main/java/stirling/software/SPDF/controller/api/converters/ConvertWebsiteToPDF.java
+@@ -44,6 +44,12 @@ import stirling.software.officeconvert.topdf.WebAssets;
+ @RequiredArgsConstructor
+ public class ConvertWebsiteToPDF {
+ 
++    /**
++     * offline build: this endpoint's whole job is fetching a remote page, so it is never enabled -
++     * not even when {@code system.enableUrlToPDF: true} is set in settings.yml.
++     */
++    private static final boolean OFFLINE_BUILD = !Boolean.getBoolean("stirling.offline.disabled");
++
+     private final CustomPDFDocumentFactory pdfDocumentFactory;
+     private final OfficeToPdfService officeToPdfService;
+     private final ApplicationProperties applicationProperties;
+@@ -75,7 +81,7 @@ public class ConvertWebsiteToPDF {
+         URI location = null;
+         HttpStatus status = HttpStatus.SEE_OTHER;
+ 
+-        if (!applicationProperties.getSystem().isEnableUrlToPDF()) {
++        if (OFFLINE_BUILD || !applicationProperties.getSystem().isEnableUrlToPDF()) {
+             location =
+                     uriComponentsBuilder
+                             .queryParam("error", "error.endpointDisabled")
+diff --git a/app/core/src/main/java/stirling/software/SPDF/controller/api/security/TimestampController.java b/app/core/src/main/java/stirling/software/SPDF/controller/api/security/TimestampController.java
+index 06b7678..b61da66 100644
+--- a/app/core/src/main/java/stirling/software/SPDF/controller/api/security/TimestampController.java
++++ b/app/core/src/main/java/stirling/software/SPDF/controller/api/security/TimestampController.java
+@@ -29,10 +29,12 @@ import org.bouncycastle.tsp.TimeStampRequestGenerator;
+ import org.bouncycastle.tsp.TimeStampResponse;
+ import org.bouncycastle.tsp.TimeStampToken;
+ import org.springframework.core.io.Resource;
++import org.springframework.http.HttpStatus;
+ import org.springframework.http.MediaType;
+ import org.springframework.http.ResponseEntity;
+ import org.springframework.web.bind.annotation.ModelAttribute;
+ import org.springframework.web.multipart.MultipartFile;
++import org.springframework.web.server.ResponseStatusException;
+ 
+ import io.swagger.v3.oas.annotations.Operation;
+ 
+@@ -58,6 +60,13 @@ import stirling.software.common.util.WebResponseUtils;
+ @RequiredArgsConstructor
+ public class TimestampController {
+ 
++    /**
++     * offline build: a document timestamp can only be obtained by sending the document hash to a
++     * remote TSA, which this build never does. Kept as a non-constant field on purpose so that the
++     * (now unreachable) upstream code below still compiles.
++     */
++    private static final boolean OFFLINE_BUILD = !Boolean.getBoolean("stirling.offline.disabled");
++
+     static {
+         Security.addProvider(new BouncyCastleProvider());
+     }
+@@ -99,6 +108,11 @@ public class TimestampController {
+                             + " it.")
+     public ResponseEntity<Resource> timestampPdf(@ModelAttribute TimestampPdfRequest request)
+             throws Exception {
++        if (OFFLINE_BUILD) {
++            throw new ResponseStatusException(
++                    HttpStatus.SERVICE_UNAVAILABLE,
++                    "Offline build: remote timestamp (TSA) requests are disabled");
++        }
+         MultipartFile inputFile = request.getFileInput();
+         ApplicationProperties.Security.Timestamp tsConfig =
+                 applicationProperties.getSecurity().getTimestamp();
+diff --git a/app/core/src/main/java/stirling/software/SPDF/service/CertificateValidationService.java b/app/core/src/main/java/stirling/software/SPDF/service/CertificateValidationService.java
+index d068c22..ee3866e 100644
+--- a/app/core/src/main/java/stirling/software/SPDF/service/CertificateValidationService.java
++++ b/app/core/src/main/java/stirling/software/SPDF/service/CertificateValidationService.java
+@@ -107,12 +107,13 @@ public class CertificateValidationService {
+         ApplicationProperties.Security.Validation validation =
+                 applicationProperties.getSecurity().getValidation();
+ 
+-        // Enable JDK fetching of OCSP/CRLDP if allowed
++        // offline build: AIA / OCSP / CRL fetching is a network call (it downloads issuers and
++        // revocation lists from the certificate itself), so it stays disabled no matter what the
++        // configuration says. Local trust anchors and locally supplied revocation data still work.
+         if (validation.isAllowAIA()) {
+-            java.security.Security.setProperty("ocsp.enable", "true");
+-            System.setProperty("com.sun.security.enableCRLDP", "true");
+-            System.setProperty("com.sun.security.enableAIAcaIssuers", "true");
+-            log.info("Enabled AIA certificate fetching and revocation checking");
++            log.warn(
++                    "security.validation.allowAIA is ignored: offline build never fetches OCSP/CRL/AIA"
++                            + " over the network");
+         }
+ 
+         // Trust only what we explicitly opt into. Desktop follows the same flags as the server -
+@@ -534,8 +535,23 @@ public class CertificateValidationService {
+         }
+     }
+ 
+-    /** Simple HTTP(S) fetch with sane timeouts. */
++    /**
++     * offline build: remote trust-list download is disabled.
++     *
++     * <p>Upstream fetched the AATL/EU-TL bundles from the internet here. Callers expect {@code
++     * null} when a list is unavailable and simply skip that optional trust source, so returning
++     * {@code null} keeps every code path working without any network traffic.
++     */
+     private byte[] downloadTrustList(String urlStr) {
++        log.warn(
++                "offline build: refusing to download remote trust list {} - using locally bundled"
++                        + " trust stores only",
++                urlStr);
++        return null;
++    }
++
++    /** Simple HTTP(S) fetch with sane timeouts. */
++    private byte[] downloadTrustListLegacy(String urlStr) {
+         HttpURLConnection conn = null;
+         try {
+             URL url = URI.create(urlStr).toURL();

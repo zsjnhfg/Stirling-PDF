@@ -631,14 +631,10 @@ export function getOneDrivePickerService(): OneDrivePickerService {
 export function getOneDriveConfig(
   appConfig: AppConfig | null | undefined,
 ): OneDriveConfig | null {
-  if (!appConfig?.microsoftEnabled || !appConfig.microsoftClientId) {
-    return null;
-  }
-  return {
-    clientId: appConfig.microsoftClientId,
-    tenant: appConfig.microsoftTenant || "common",
-    graphUrl: appConfig.microsoftGraphUrl || DEFAULT_GRAPH_URL,
-  };
+  // offline build: OneDrive open/save uses MSAL + Microsoft Graph (network), so the
+  // integration is reported as unconfigured and the UI hides it entirely.
+  void appConfig;
+  return null;
 }
 
 export function acceptToExtensions(accept?: string): string[] {

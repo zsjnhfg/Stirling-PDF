@@ -1,0 +1,200 @@
+diff --git a/frontend/src/editor/core/hooks/usePosthogTracking.ts b/frontend/src/editor/core/hooks/usePosthogTracking.ts
+index 72ee9a3..d074845 100644
+--- a/frontend/src/editor/core/hooks/usePosthogTracking.ts
++++ b/frontend/src/editor/core/hooks/usePosthogTracking.ts
+@@ -1,129 +1,15 @@
+ import { useEffect } from "react";
+-import { useAppConfig } from "@editor/contexts/AppConfigContext";
+ import { setActivePosthog } from "@editor/services/analytics";
+ 
+-// posthog-js is ~230 KB and only needed when analytics is on. This hook owns the
+-// load and publishes the client to analytics.ts, so capture never loads it.
+-type Posthog = typeof import("posthog-js").default;
+-
+-let posthogPromise: Promise<Posthog> | null = null;
+-let activePosthog: Posthog | null = null;
+-
+-function loadPosthog(): Promise<Posthog> {
+-  posthogPromise ??= import("posthog-js").then((mod) => mod.default);
+-  return posthogPromise;
+-}
+-
+-function applyPosthogConsent(posthog: Posthog): void {
+-  if (typeof window === "undefined" || !posthog.__loaded) {
+-    return;
+-  }
+-
+-  const optedIn =
+-    window.CookieConsent?.acceptedService?.("posthog", "analytics") || false;
+-
+-  if (optedIn) {
+-    posthog.set_config({ persistence: "localStorage+cookie" });
+-    posthog.opt_in_capturing();
+-    return;
+-  }
+-
+-  posthog.opt_out_capturing();
+-  posthog.set_config({ persistence: "memory" });
+-}
+-
+-function posthogConfig(): { key: string; host: string } | null {
+-  const key = import.meta.env.VITE_PUBLIC_POSTHOG_KEY;
+-  const host = import.meta.env.VITE_PUBLIC_POSTHOG_HOST;
+-  if (!key || !host) return null;
+-  return { key, host };
+-}
+-
+-function initializePosthog(posthog: Posthog, key: string, host: string): void {
+-  if (posthog.__loaded) return;
+-  posthog.init(key, {
+-    api_host: host,
+-    defaults: "2025-05-24",
+-    capture_exceptions: true,
+-    debug: false,
+-    opt_out_capturing_by_default: true,
+-    persistence: "memory",
+-    cross_subdomain_cookie: false,
+-    // Supabase auth redirects carry the session tokens in the hash.
+-    disable_capture_url_hashes: true,
+-    session_recording: { blockSelector: ".ph-sensitive" },
+-    // Autocapture records attributes even on ph-sensitive elements, and these
+-    // are the ones that carry file names, link targets and usernames. A link's
+-    // href is still sent when the link is outside ph-sensitive.
+-    autocapture: {
+-      element_attribute_ignorelist: [
+-        "aria-label",
+-        "title",
+-        "alt",
+-        "href",
+-        "value",
+-        "data-testid",
+-        "data-slot-filename",
+-      ],
+-    },
+-  });
+-}
+-
++/**
++ * offline build: product analytics is removed.
++ *
++ * <p>Upstream lazily imported posthog-js here and pointed it at eu.i.posthog.com. This build never
++ * loads the SDK (the dynamic import is gone, so no chunk is even emitted) and never publishes a
++ * client, which makes every capture() call in services/analytics.ts a no-op.
++ */
+ export function usePosthogTracking(): void {
+-  const { config } = useAppConfig();
+-
+   useEffect(() => {
+-    const analyticsEnabled = config?.enableAnalytics === true;
+-    const posthogEnabled = analyticsEnabled && config?.enablePosthog !== false;
+-
+-    if (!posthogEnabled) {
+-      // Nothing loaded means nothing to opt out of; loading the module to do
+-      // so would defeat the deferral. An already-loaded client is opted out so
+-      // its own autocapture stops too, not just our capture() calls.
+-      if (activePosthog) {
+-        activePosthog.opt_out_capturing();
+-        activePosthog.set_config({ persistence: "memory" });
+-      }
+-      setActivePosthog(null);
+-      return;
+-    }
+-
+-    const credentials = posthogConfig();
+-    if (!credentials) {
+-      return;
+-    }
+-
+-    let cancelled = false;
+-    let handleConsentChange: (() => void) | null = null;
+-
+-    void (async () => {
+-      const load = loadPosthog();
+-      const posthog = await load.catch(() => {
+-        // A rejected import would otherwise be replayed to every later effect;
+-        // clearing the cache lets the next enabled effect retry.
+-        if (posthogPromise === load) posthogPromise = null;
+-        return null;
+-      });
+-      if (!posthog || cancelled) return;
+-      activePosthog = posthog;
+-      setActivePosthog(posthog);
+-
+-      initializePosthog(posthog, credentials.key, credentials.host);
+-      applyPosthogConsent(posthog);
+-
+-      handleConsentChange = () => {
+-        applyPosthogConsent(posthog);
+-      };
+-      window.addEventListener("cc:onConsent", handleConsentChange);
+-      window.addEventListener("cc:onChange", handleConsentChange);
+-    })();
+-
+-    return () => {
+-      cancelled = true;
+-      if (handleConsentChange) {
+-        window.removeEventListener("cc:onConsent", handleConsentChange);
+-        window.removeEventListener("cc:onChange", handleConsentChange);
+-      }
+-    };
+-  }, [config?.enableAnalytics, config?.enablePosthog]);
++    setActivePosthog(null);
++  }, []);
+ }
+diff --git a/frontend/src/editor/core/services/googleDrivePickerService.ts b/frontend/src/editor/core/services/googleDrivePickerService.ts
+index 2d6d9e8..28ce7ed 100644
+--- a/frontend/src/editor/core/services/googleDrivePickerService.ts
++++ b/frontend/src/editor/core/services/googleDrivePickerService.ts
+@@ -383,6 +383,15 @@ export function isGoogleDriveConfigured(
+  */
+ export function getGoogleDriveConfig(
+   backendConfig?: BackendGoogleDriveConfig,
++): GoogleDriveConfig | null {
++  // offline build: Google Drive open/save talks to accounts.google.com + googleapis.com, so the
++  // integration reports itself unconfigured and the UI hides the entry point.
++  void backendConfig;
++  return null;
++}
++
++function getGoogleDriveConfigLegacy(
++  backendConfig?: BackendGoogleDriveConfig,
+ ): GoogleDriveConfig | null {
+   // If backend config is provided, use it exclusively (don't fall back to env vars)
+   if (backendConfig) {
+diff --git a/frontend/src/editor/core/services/oneDrivePickerService.ts b/frontend/src/editor/core/services/oneDrivePickerService.ts
+index 79361e2..9e13433 100644
+--- a/frontend/src/editor/core/services/oneDrivePickerService.ts
++++ b/frontend/src/editor/core/services/oneDrivePickerService.ts
+@@ -631,14 +631,10 @@ export function getOneDrivePickerService(): OneDrivePickerService {
+ export function getOneDriveConfig(
+   appConfig: AppConfig | null | undefined,
+ ): OneDriveConfig | null {
+-  if (!appConfig?.microsoftEnabled || !appConfig.microsoftClientId) {
+-    return null;
+-  }
+-  return {
+-    clientId: appConfig.microsoftClientId,
+-    tenant: appConfig.microsoftTenant || "common",
+-    graphUrl: appConfig.microsoftGraphUrl || DEFAULT_GRAPH_URL,
+-  };
++  // offline build: OneDrive open/save uses MSAL + Microsoft Graph (network), so the
++  // integration is reported as unconfigured and the UI hides it entirely.
++  void appConfig;
++  return null;
+ }
+ 
+ export function acceptToExtensions(accept?: string): string[] {
+diff --git a/frontend/vite.config.ts b/frontend/vite.config.ts
+index f0d51a8..31d599a 100644
+--- a/frontend/vite.config.ts
++++ b/frontend/vite.config.ts
+@@ -729,7 +729,8 @@ export default defineConfig(async ({ mode, command }) => {
+       rollupOptions: {
+         input: {
+           index: path.resolve(__dirname, "index.html"),
+-          "msal-redirect": path.resolve(__dirname, "msal-redirect.html"),
++          // offline build: the msal-redirect entry (Microsoft Entra ID login redirect) is not
++          // built or shipped - see OFFLINE_BUILD.md
+         },
+         output: {
+           assetFileNames: mjsToJsAssetFileNames,

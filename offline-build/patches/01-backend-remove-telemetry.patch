@@ -1,0 +1,1236 @@
+diff --git a/app/common/build.gradle b/app/common/build.gradle
+index eaedcd3..de258af 100644
+--- a/app/common/build.gradle
++++ b/app/common/build.gradle
+@@ -46,7 +46,7 @@ dependencies {
+     api 'org.springframework.boot:spring-boot-starter-aspectj'
+     api 'com.googlecode.owasp-java-html-sanitizer:owasp-java-html-sanitizer:20260924.2'
+     api 'com.fathzer:javaluator:3.0.6'
+-    api 'com.posthog.java:posthog:1.2.0'
++    // offline build: com.posthog.java:posthog removed (telemetry egress; see OFFLINE_BUILD.md)
+     api "org.apache.commons:commons-lang3:${commonsLang3}"
+     api 'com.drewnoakes:metadata-extractor:2.21.0' // Image metadata extractor
+     // In-process HTML to PDF for FileToPdf
+diff --git a/app/common/src/main/java/stirling/software/common/configuration/AppConfig.java b/app/common/src/main/java/stirling/software/common/configuration/AppConfig.java
+index 40c1c98..5d84c1f 100644
+--- a/app/common/src/main/java/stirling/software/common/configuration/AppConfig.java
++++ b/app/common/src/main/java/stirling/software/common/configuration/AppConfig.java
+@@ -195,8 +195,8 @@ public class AppConfig {
+     @Bean(name = "analyticsEnabled")
+     @Scope("request")
+     public boolean analyticsEnabled() {
+-        if (applicationProperties.getPremium().isEnabled()) return true;
+-        return applicationProperties.getSystem().isAnalyticsEnabled();
++        // offline build: usage analytics stays off regardless of premium/config flags
++        return false;
+     }
+ 
+     @Bean(name = "StirlingPDFLabel")
+@@ -254,12 +254,14 @@ public class AppConfig {
+ 
+     @Bean(name = "scarfEnabled")
+     public boolean scarfEnabled() {
+-        return applicationProperties.getSystem().isScarfEnabled();
++        // offline build: Scarf telemetry pixel is never enabled (no external requests)
++        return false;
+     }
+ 
+     @Bean(name = "posthogEnabled")
+     public boolean posthogEnabled() {
+-        return applicationProperties.getSystem().isPosthogEnabled();
++        // offline build: PostHog product analytics is always off, whatever the config says
++        return false;
+     }
+ 
+     @Bean(name = "machineType")
+diff --git a/app/common/src/main/java/stirling/software/common/configuration/PostHogClientFactory.java b/app/common/src/main/java/stirling/software/common/configuration/PostHogClientFactory.java
+deleted file mode 100644
+index d0f4c92..0000000
+--- a/app/common/src/main/java/stirling/software/common/configuration/PostHogClientFactory.java
++++ /dev/null
+@@ -1,14 +0,0 @@
+-package stirling.software.common.configuration;
+-
+-import com.posthog.java.PostHog;
+-
+-/**
+- * Creates PostHog clients on demand. Every created client starts and owns a "PostHog QueueManager
+- * thread", so callers must {@link PostHog#shutdown() shutdown} the client they create when it is no
+- * longer needed.
+- */
+-@FunctionalInterface
+-public interface PostHogClientFactory {
+-
+-    PostHog create();
+-}
+diff --git a/app/common/src/main/java/stirling/software/common/configuration/PostHogConfig.java b/app/common/src/main/java/stirling/software/common/configuration/PostHogConfig.java
+deleted file mode 100644
+index 6bff16d..0000000
+--- a/app/common/src/main/java/stirling/software/common/configuration/PostHogConfig.java
++++ /dev/null
+@@ -1,38 +0,0 @@
+-package stirling.software.common.configuration;
+-
+-import org.springframework.beans.factory.annotation.Value;
+-import org.springframework.context.annotation.Bean;
+-import org.springframework.context.annotation.Configuration;
+-
+-import com.posthog.java.HttpSender;
+-import com.posthog.java.PostHog;
+-import com.posthog.java.QueueManager;
+-import com.posthog.java.Sender;
+-
+-@Configuration
+-public class PostHogConfig {
+-
+-    /**
+-     * The SDK's queue manager polls its queue every 100 ms by default. Telemetry tolerates seconds
+-     * of latency, so poll ten times less often and cut the thread's wakeups accordingly.
+-     */
+-    private static final int QUEUE_POLL_INTERVAL_MS = 1_000;
+-
+-    /**
+-     * Building the sender and queue manager directly (instead of the plain {@code PostHog.Builder})
+-     * is what allows the poll interval override; the sender keeps the same configuration the plain
+-     * builder would produce.
+-     */
+-    @Bean
+-    public PostHogClientFactory postHogClientFactory(
+-            @Value("${posthog.api.key}") String apiKey,
+-            @Value("${posthog.host}") String host,
+-            PostHogLoggerImpl postHogLogger) {
+-        return () -> {
+-            Sender sender = new HttpSender.Builder(apiKey).host(host).logger(postHogLogger).build();
+-            QueueManager queueManager =
+-                    new QueueManager.Builder(sender).sleepMs(QUEUE_POLL_INTERVAL_MS).build();
+-            return new PostHog.BuilderWithCustomQueueManager(queueManager, sender).build();
+-        };
+-    }
+-}
+diff --git a/app/common/src/main/java/stirling/software/common/configuration/PostHogLoggerImpl.java b/app/common/src/main/java/stirling/software/common/configuration/PostHogLoggerImpl.java
+deleted file mode 100644
+index 5fadfb3..0000000
+--- a/app/common/src/main/java/stirling/software/common/configuration/PostHogLoggerImpl.java
++++ /dev/null
+@@ -1,42 +0,0 @@
+-package stirling.software.common.configuration;
+-
+-import org.springframework.stereotype.Component;
+-
+-import com.posthog.java.PostHogLogger;
+-
+-import lombok.extern.slf4j.Slf4j;
+-
+-@Slf4j
+-@Component
+-public class PostHogLoggerImpl implements PostHogLogger {
+-
+-    @Override
+-    public void debug(String message) {
+-        log.debug(message);
+-    }
+-
+-    @Override
+-    public void info(String message) {
+-        log.info(message);
+-    }
+-
+-    @Override
+-    public void warn(String message) {
+-        log.warn(message);
+-    }
+-
+-    @Override
+-    public void error(String message) {
+-        log.error(message);
+-    }
+-
+-    @Override
+-    public void error(String message, Throwable throwable) {
+-        if (message.contains("Error sending events to PostHog")) {
+-            log.warn(
+-                    "Error sending metrics, Likely caused by no internet connection. Non Blocking");
+-        } else {
+-            log.error(message, throwable);
+-        }
+-    }
+-}
+diff --git a/app/common/src/main/java/stirling/software/common/service/PostHogService.java b/app/common/src/main/java/stirling/software/common/service/PostHogService.java
+index fc80ae3..8931aa5 100644
+--- a/app/common/src/main/java/stirling/software/common/service/PostHogService.java
++++ b/app/common/src/main/java/stirling/software/common/service/PostHogService.java
+@@ -1,419 +1,69 @@
+ package stirling.software.common.service;
+ 
+-import java.io.File;
+-import java.lang.management.GarbageCollectorMXBean;
+-import java.lang.management.ManagementFactory;
+-import java.lang.management.MemoryMXBean;
+-import java.lang.management.OperatingSystemMXBean;
+-import java.lang.management.RuntimeMXBean;
+-import java.lang.management.ThreadMXBean;
+-import java.nio.file.Files;
+-import java.nio.file.Path;
+-import java.util.HashMap;
+-import java.util.Locale;
++import java.util.Collections;
+ import java.util.Map;
+-import java.util.TimeZone;
+ 
+-import org.apache.commons.lang3.StringUtils;
+ import org.springframework.beans.factory.annotation.Autowired;
+ import org.springframework.beans.factory.annotation.Qualifier;
+ import org.springframework.core.env.Environment;
+ import org.springframework.stereotype.Service;
+ 
+-import com.posthog.java.PostHog;
+-
+ import jakarta.annotation.PreDestroy;
+ 
+ import lombok.extern.slf4j.Slf4j;
+ 
+-import stirling.software.common.configuration.PostHogClientFactory;
+ import stirling.software.common.model.ApplicationProperties;
+ 
++/**
++ * Offline build: telemetry sink.
++ *
++ * <p>The upstream implementation shipped every captured event to PostHog over HTTPS. This build
++ * must not open any network connection, so the whole PostHog client (queue manager, HTTP sender,
++ * API key and host) has been removed: the class is kept as a no-op sink purely so that the
++ * PDF-processing call sites stay untouched (minimal diff against upstream).
++ *
++ * <p>Do not reintroduce a network client here when rebasing onto a newer upstream release; see
++ * OFFLINE_BUILD.md.
++ */
+ @Service
+ @Slf4j
+ public class PostHogService {
+-    private final PostHogClientFactory postHogClientFactory;
+-    private final Object postHogClientLock = new Object();
+-    private final String uniqueId;
++
+     private final String appVersion;
+-    private final ApplicationProperties applicationProperties;
+-    private final UserServiceInterface userService;
+-    private final Environment env;
+-    private boolean configDirMounted;
+-    // Under postHogClientLock. shutdown() is final: a late capture must not resurrect the queue
+-    // thread, while a runtime telemetry disable stays recoverable by design.
+-    private boolean closed;
+-    private volatile PostHog postHog;
+ 
+     public PostHogService(
+-            PostHogClientFactory postHogClientFactory,
+             @Qualifier("UUID") String uuid,
+             @Qualifier("configDirMounted") boolean configDirMounted,
+             @Qualifier("appVersion") String appVersion,
+             ApplicationProperties applicationProperties,
+             @Autowired(required = false) UserServiceInterface userService,
+             Environment env) {
+-        this.postHogClientFactory = postHogClientFactory;
+-        this.uniqueId = uuid;
+         this.appVersion = appVersion;
+-        this.applicationProperties = applicationProperties;
+-        this.userService = userService;
+-        this.env = env;
+-        this.configDirMounted = configDirMounted;
+-        captureSystemInfo();
+-    }
+-
+-    /**
+-     * Creates the client on first use so that its QueueManager thread only exists while telemetry
+-     * is enabled. The constructor's system-info capture creates it during startup when telemetry is
+-     * on, so an enabled install still reports its startup snapshot as the first event.
+-     */
+-    private PostHog client() {
+-        PostHog client = postHog;
+-        if (client == null) {
+-            synchronized (postHogClientLock) {
+-                client = postHog;
+-                if (client == null) {
+-                    if (closed) {
+-                        throw new IllegalStateException("PostHogService is shut down");
+-                    }
+-                    client = postHogClientFactory.create();
+-                    postHog = client;
+-                }
+-            }
+-        }
+-        return client;
+-    }
+-
+-    private boolean telemetryEnabled() {
+-        return applicationProperties.getSystem().isPosthogEnabled();
+-    }
+-
+-    /** Telemetry is best-effort: failures must never reach PDF-processing callers. */
+-    private void captureQuietly(String eventName, Map<String, Object> properties) {
+-        try {
+-            client().capture(uniqueId, eventName, properties);
+-        } catch (Exception e) {
+-            log.debug("PostHog capture of {} failed", eventName, e);
+-        }
+-    }
+-
+-    private void shutdownClientIfDisabled() {
+-        PostHog client;
+-        synchronized (postHogClientLock) {
+-            if (postHog == null || telemetryEnabled()) {
+-                return;
+-            }
+-            client = postHog;
+-            postHog = null;
+-        }
+-        // shutdown() joins the queue thread, so run it outside the lock.
+-        client.shutdown();
+-    }
+-
+-    @PreDestroy
+-    public void shutdown() {
+-        PostHog client;
+-        synchronized (postHogClientLock) {
+-            closed = true;
+-            client = postHog;
+-            postHog = null;
+-        }
+-        if (client != null) {
+-            client.shutdown();
+-        }
+-    }
+-
+-    private void captureSystemInfo() {
+-        if (!telemetryEnabled()) {
+-            return;
+-        }
+-        captureQuietly("system_info_captured", captureServerMetrics());
++        log.debug("Telemetry disabled: offline build never sends analytics events");
+     }
+ 
++    /** No-op. Retained for API compatibility with the upstream call sites. */
+     public void captureEvent(String eventName, Map<String, Object> properties) {
+-        if (!telemetryEnabled()) {
+-            shutdownClientIfDisabled();
+-            return;
+-        }
+-
+-        properties.put("app_version", appVersion);
+-        captureQuietly(eventName, properties);
++        // intentionally does nothing - no network, no disk writes
+     }
+ 
++    /** No-op: returns an empty snapshot instead of collecting and shipping host metrics. */
+     public Map<String, Object> captureServerMetrics() {
+-        Map<String, Object> metrics = new HashMap<>();
+-
+-        try {
+-            // Application version
+-            metrics.put("app_version", appVersion);
+-            String deploymentType = "JAR"; // default
+-            if ("true".equalsIgnoreCase(env.getProperty("BROWSER_OPEN"))) {
+-                deploymentType = "EXE";
+-            } else if (isRunningInDocker()) {
+-                deploymentType = "DOCKER";
+-            }
+-            metrics.put("deployment_type", deploymentType);
+-            metrics.put("mounted_config_dir", configDirMounted);
+-
+-            // System info
+-            metrics.put("os_name", System.getProperty("os.name"));
+-            metrics.put("os_version", System.getProperty("os.version"));
+-            metrics.put("java_version", System.getProperty("java.version"));
+-
+-            // CPU and Memory
+-            metrics.put("cpu_cores", Runtime.getRuntime().availableProcessors());
+-            metrics.put("total_memory", Runtime.getRuntime().totalMemory());
+-            metrics.put("free_memory", Runtime.getRuntime().freeMemory());
+-
+-            // JVM info
+-            metrics.put("jvm_vendor", System.getProperty("java.vendor"));
+-            metrics.put("jvm_version", System.getProperty("java.vm.version"));
+-
+-            // Locale and Timezone
+-            metrics.put("system_language", System.getProperty("user.language"));
+-            metrics.put("system_country", System.getProperty("user.country"));
+-            metrics.put("timezone", TimeZone.getDefault().getID());
+-            metrics.put("locale", Locale.getDefault().toString());
+-
+-            // Disk info
+-            File root = new File(".");
+-            metrics.put("total_disk_space", root.getTotalSpace());
+-            metrics.put("free_disk_space", root.getFreeSpace());
+-
+-            // Process info
+-            metrics.put("process_id", ProcessHandle.current().pid());
+-
+-            // JVM metrics
+-            RuntimeMXBean runtimeMXBean = ManagementFactory.getRuntimeMXBean();
+-            metrics.put("jvm_uptime_ms", runtimeMXBean.getUptime());
+-            metrics.put("jvm_start_time", runtimeMXBean.getStartTime());
+-
+-            // Memory metrics
+-            MemoryMXBean memoryMXBean = ManagementFactory.getMemoryMXBean();
+-            metrics.put("heap_memory_usage", memoryMXBean.getHeapMemoryUsage().getUsed());
+-            metrics.put("non_heap_memory_usage", memoryMXBean.getNonHeapMemoryUsage().getUsed());
+-
+-            // CPU metrics
+-            OperatingSystemMXBean osMXBean = ManagementFactory.getOperatingSystemMXBean();
+-            metrics.put("system_load_average", osMXBean.getSystemLoadAverage());
+-
+-            // Thread metrics
+-            ThreadMXBean threadMXBean = ManagementFactory.getThreadMXBean();
+-            metrics.put("thread_count", threadMXBean.getThreadCount());
+-            metrics.put("daemon_thread_count", threadMXBean.getDaemonThreadCount());
+-            metrics.put("peak_thread_count", threadMXBean.getPeakThreadCount());
+-
+-            // Garbage collection metrics
+-            for (GarbageCollectorMXBean gcBean : ManagementFactory.getGarbageCollectorMXBeans()) {
+-                metrics.put("gc_" + gcBean.getName() + "_count", gcBean.getCollectionCount());
+-                metrics.put("gc_" + gcBean.getName() + "_time", gcBean.getCollectionTime());
+-            }
+-
+-            // Docker detection and stats
+-            boolean isDocker = isRunningInDocker();
+-            if (isDocker) {
+-                metrics.put("docker_metrics", getDockerMetrics());
+-            }
+-            metrics.put("application_properties", captureApplicationProperties());
+-
+-            if (userService != null) {
+-                metrics.put("total_users_created", userService.getTotalUsersCount());
+-            }
+-
+-        } catch (Exception e) {
+-            metrics.put("error", e.getMessage());
+-        }
+-
+-        return metrics;
++        return Collections.emptyMap();
+     }
+ 
+-    private boolean isRunningInDocker() {
+-        return Files.exists(Path.of("/.dockerenv"));
+-    }
+-
+-    private Map<String, Object> getDockerMetrics() {
+-        Map<String, Object> dockerMetrics = new HashMap<>();
+-
+-        // Network-related Docker info
+-        dockerMetrics.put("docker_network_mode", System.getenv("DOCKER_NETWORK_MODE"));
+-
+-        // Container name (if set)
+-        String containerName = System.getenv("CONTAINER_NAME");
+-        if (containerName != null && !containerName.isEmpty()) {
+-            dockerMetrics.put("container_name", containerName);
+-        }
+-
+-        // Docker compose information
+-        String composeProject = System.getenv("COMPOSE_PROJECT_NAME");
+-        String composeService = System.getenv("COMPOSE_SERVICE_NAME");
+-        if (composeProject != null && composeService != null) {
+-            dockerMetrics.put("compose_project", composeProject);
+-            dockerMetrics.put("compose_service", composeService);
+-        }
+-
+-        // Kubernetes-specific info (if running in K8s)
+-        String k8sPodName = System.getenv("KUBERNETES_POD_NAME");
+-        if (k8sPodName != null) {
+-            dockerMetrics.put("k8s_pod_name", k8sPodName);
+-            dockerMetrics.put("k8s_namespace", System.getenv("KUBERNETES_NAMESPACE"));
+-            dockerMetrics.put("k8s_node_name", System.getenv("KUBERNETES_NODE_NAME"));
+-        }
+-
+-        // New environment variables
+-        dockerMetrics.put("version_tag", System.getenv("VERSION_TAG"));
+-        dockerMetrics.put("additional_features_off", System.getenv("ADDITIONAL_FEATURES_OFF"));
+-        dockerMetrics.put("fat_docker", System.getenv("FAT_DOCKER"));
+-
+-        return dockerMetrics;
++    /** No-op: returns an empty snapshot instead of shipping application properties. */
++    public Map<String, Object> captureApplicationProperties() {
++        return Collections.emptyMap();
+     }
+ 
+-    private void addIfNotEmpty(Map<String, Object> map, String key, Object value) {
+-        if (value != null) {
+-            if (value instanceof String strValue) {
+-                if (!StringUtils.isBlank(strValue)) {
+-                    map.put(key, strValue.trim());
+-                }
+-            } else {
+-                map.put(key, value);
+-            }
+-        }
++    @PreDestroy
++    public void shutdown() {
++        // nothing to flush or close
+     }
+ 
+-    public Map<String, Object> captureApplicationProperties() {
+-        Map<String, Object> properties = new HashMap<>();
+-
+-        // Capture Legal properties
+-        addIfNotEmpty(
+-                properties,
+-                "legal_termsAndConditions",
+-                applicationProperties.getLegal().getTermsAndConditions());
+-        addIfNotEmpty(
+-                properties,
+-                "legal_privacyPolicy",
+-                applicationProperties.getLegal().getPrivacyPolicy());
+-        addIfNotEmpty(
+-                properties,
+-                "legal_accessibilityStatement",
+-                applicationProperties.getLegal().getAccessibilityStatement());
+-        addIfNotEmpty(
+-                properties,
+-                "legal_cookiePolicy",
+-                applicationProperties.getLegal().getCookiePolicy());
+-        addIfNotEmpty(
+-                properties, "legal_impressum", applicationProperties.getLegal().getImpressum());
+-
+-        // Capture Security properties
+-        addIfNotEmpty(
+-                properties,
+-                "security_enableLogin",
+-                applicationProperties.getSecurity().isEnableLogin());
+-        addIfNotEmpty(properties, "security_csrfDisabled", true);
+-        addIfNotEmpty(
+-                properties,
+-                "security_loginAttemptCount",
+-                applicationProperties.getSecurity().getLoginAttemptCount());
+-        addIfNotEmpty(
+-                properties,
+-                "security_loginResetTimeMinutes",
+-                applicationProperties.getSecurity().getLoginResetTimeMinutes());
+-        addIfNotEmpty(
+-                properties,
+-                "security_loginMethod",
+-                applicationProperties.getSecurity().getLoginMethod());
+-
+-        // Capture OAuth2 properties (excluding sensitive information)
+-        addIfNotEmpty(
+-                properties,
+-                "security_oauth2_enabled",
+-                applicationProperties.getSecurity().getOauth2().getEnabled());
+-        if (applicationProperties.getSecurity().getOauth2().getEnabled()) {
+-            addIfNotEmpty(
+-                    properties,
+-                    "security_oauth2_autoCreateUser",
+-                    applicationProperties.getSecurity().getOauth2().getAutoCreateUser());
+-            addIfNotEmpty(
+-                    properties,
+-                    "security_oauth2_blockRegistration",
+-                    applicationProperties.getSecurity().getOauth2().getBlockRegistration());
+-            addIfNotEmpty(
+-                    properties,
+-                    "security_oauth2_useAsUsername",
+-                    applicationProperties.getSecurity().getOauth2().getUseAsUsername());
+-            addIfNotEmpty(
+-                    properties,
+-                    "security_oauth2_provider",
+-                    applicationProperties.getSecurity().getOauth2().getProvider());
+-        }
+-        // Capture System properties
+-        addIfNotEmpty(
+-                properties,
+-                "system_defaultLocale",
+-                applicationProperties.getSystem().getDefaultLocale());
+-        addIfNotEmpty(
+-                properties,
+-                "system_googlevisibility",
+-                applicationProperties.getSystem().isGooglevisibility());
+-        addIfNotEmpty(
+-                properties, "system_showUpdate", applicationProperties.getSystem().isShowUpdate());
+-        addIfNotEmpty(
+-                properties,
+-                "system_showUpdateOnlyAdmin",
+-                applicationProperties.getSystem().isShowUpdateOnlyAdmin());
+-        addIfNotEmpty(
+-                properties,
+-                "system_customHTMLFiles",
+-                applicationProperties.getSystem().isCustomHTMLFiles());
+-        addIfNotEmpty(
+-                properties,
+-                "system_tessdataDir",
+-                applicationProperties.getSystem().getTessdataDir());
+-        addIfNotEmpty(
+-                properties,
+-                "system_enableAlphaFunctionality",
+-                applicationProperties.getSystem().isEnableAlphaFunctionality());
+-        addIfNotEmpty(
+-                properties,
+-                "system_enableAnalytics",
+-                applicationProperties.getSystem().isAnalyticsEnabled());
+-        addIfNotEmpty(
+-                properties,
+-                "system_enablePosthog",
+-                applicationProperties.getSystem().isPosthogEnabled());
+-        addIfNotEmpty(
+-                properties,
+-                "system_enableScarf",
+-                applicationProperties.getSystem().isScarfEnabled());
+-
+-        // Capture UI properties
+-        addIfNotEmpty(
+-                properties, "ui_appNameNavbar", applicationProperties.getUi().getAppNameNavbar());
+-
+-        // Capture Metrics properties
+-        addIfNotEmpty(
+-                properties, "metrics_enabled", applicationProperties.getMetrics().isEnabled());
+-
+-        // Capture EnterpriseEdition properties
+-        addIfNotEmpty(
+-                properties,
+-                "enterpriseEdition_enabled",
+-                applicationProperties.getPremium().isEnabled());
+-        if (applicationProperties.getPremium().isEnabled()) {
+-            addIfNotEmpty(
+-                    properties,
+-                    "enterpriseEdition_customMetadata_autoUpdateMetadata",
+-                    applicationProperties
+-                            .getPremium()
+-                            .getProFeatures()
+-                            .getCustomMetadata()
+-                            .isAutoUpdateMetadata());
+-        }
+-        // Capture AutoPipeline properties
+-        addIfNotEmpty(
+-                properties,
+-                "autoPipeline_outputFolder",
+-                applicationProperties.getAutoPipeline().getOutputFolder());
+-
+-        return properties;
++    /** Kept for callers that only need the locally known version string. */
++    public String getAppVersion() {
++        return appVersion;
+     }
+ }
+diff --git a/app/common/src/test/java/stirling/software/common/configuration/AppConfigTest.java b/app/common/src/test/java/stirling/software/common/configuration/AppConfigTest.java
+index 92fbf25..2448d63 100644
+--- a/app/common/src/test/java/stirling/software/common/configuration/AppConfigTest.java
++++ b/app/common/src/test/java/stirling/software/common/configuration/AppConfigTest.java
+@@ -147,30 +147,30 @@ class AppConfigTest {
+         }
+ 
+         @Test
+-        @DisplayName("analyticsEnabled true when premium enabled regardless of system flag")
++        @DisplayName("offline build: analyticsEnabled stays false even with premium enabled")
+         void analyticsEnabledViaPremium() {
+             applicationProperties.getPremium().setEnabled(true);
+-            assertThat(appConfig.analyticsEnabled()).isTrue();
++            assertThat(appConfig.analyticsEnabled()).isFalse();
+         }
+ 
+         @Test
+-        @DisplayName("analyticsEnabled reflects system flag when premium disabled")
++        @DisplayName("offline build: analyticsEnabled stays false even when the system flag is on")
+         void analyticsEnabledViaSystem() {
+             applicationProperties.getPremium().setEnabled(false);
+             applicationProperties.getSystem().setEnableAnalytics(Boolean.TRUE);
+-            assertThat(appConfig.analyticsEnabled()).isTrue();
++            assertThat(appConfig.analyticsEnabled()).isFalse();
+             applicationProperties.getSystem().setEnableAnalytics(Boolean.FALSE);
+             assertThat(appConfig.analyticsEnabled()).isFalse();
+         }
+ 
+         @Test
+-        @DisplayName("scarf and posthog beans reflect derived flags")
++        @DisplayName("offline build: scarf and posthog are always disabled")
+         void scarfAndPosthog() {
+             applicationProperties.getSystem().setEnableAnalytics(Boolean.TRUE);
+             applicationProperties.getSystem().setEnableScarf(Boolean.TRUE);
+             applicationProperties.getSystem().setEnablePosthog(Boolean.TRUE);
+-            assertThat(appConfig.scarfEnabled()).isTrue();
+-            assertThat(appConfig.posthogEnabled()).isTrue();
++            assertThat(appConfig.scarfEnabled()).isFalse();
++            assertThat(appConfig.posthogEnabled()).isFalse();
+         }
+ 
+         @Test
+diff --git a/app/common/src/test/java/stirling/software/common/service/PostHogServiceTest.java b/app/common/src/test/java/stirling/software/common/service/PostHogServiceTest.java
+deleted file mode 100644
+index 0257798..0000000
+--- a/app/common/src/test/java/stirling/software/common/service/PostHogServiceTest.java
++++ /dev/null
+@@ -1,565 +0,0 @@
+-package stirling.software.common.service;
+-
+-import static org.junit.jupiter.api.Assertions.*;
+-import static org.mockito.ArgumentMatchers.*;
+-import static org.mockito.Mockito.*;
+-
+-import java.util.HashMap;
+-import java.util.Map;
+-
+-import org.junit.jupiter.api.DisplayName;
+-import org.junit.jupiter.api.Nested;
+-import org.junit.jupiter.api.Test;
+-import org.junit.jupiter.api.extension.ExtendWith;
+-import org.mockito.ArgumentCaptor;
+-import org.mockito.Mock;
+-import org.mockito.junit.jupiter.MockitoExtension;
+-import org.mockito.junit.jupiter.MockitoSettings;
+-import org.mockito.quality.Strictness;
+-import org.springframework.mock.env.MockEnvironment;
+-
+-import com.posthog.java.PostHog;
+-
+-import stirling.software.common.configuration.PostHogClientFactory;
+-import stirling.software.common.model.ApplicationProperties;
+-
+-@ExtendWith(MockitoExtension.class)
+-@MockitoSettings(strictness = Strictness.LENIENT)
+-class PostHogServiceTest {
+-
+-    private static final String UUID = "test-uuid-1234";
+-    private static final String APP_VERSION = "9.9.9";
+-
+-    @Mock PostHog postHog;
+-    @Mock PostHogClientFactory postHogClientFactory;
+-    @Mock UserServiceInterface userService;
+-
+-    /** Build an ApplicationProperties with analytics/posthog toggled. */
+-    private ApplicationProperties props(boolean analyticsEnabled) {
+-        ApplicationProperties appProps = new ApplicationProperties();
+-        appProps.getSystem().setEnableAnalytics(analyticsEnabled);
+-        return appProps;
+-    }
+-
+-    /** Construct the service under test with the factory wired to the shared client mock. */
+-    private PostHogService newService(
+-            ApplicationProperties appProps,
+-            UserServiceInterface user,
+-            boolean configDirMounted,
+-            MockEnvironment env) {
+-        when(postHogClientFactory.create()).thenReturn(postHog);
+-        return newDirectService(appProps, user, configDirMounted, env);
+-    }
+-
+-    /** Construct without stubbing the factory so tests control what each create() returns. */
+-    private PostHogService newDirectService(
+-            ApplicationProperties appProps,
+-            UserServiceInterface user,
+-            boolean configDirMounted,
+-            MockEnvironment env) {
+-        return new PostHogService(
+-                postHogClientFactory, UUID, configDirMounted, APP_VERSION, appProps, user, env);
+-    }
+-
+-    private MockEnvironment env() {
+-        return new MockEnvironment();
+-    }
+-
+-    @Nested
+-    @DisplayName("Constructor / captureSystemInfo")
+-    class ConstructorBehavior {
+-
+-        @Test
+-        @DisplayName("constructor captures system_info when posthog is enabled")
+-        void constructorCapturesWhenEnabled() {
+-            ApplicationProperties appProps = props(true);
+-
+-            newService(appProps, userService, false, env());
+-
+-            verify(postHog).capture(eq(UUID), eq("system_info_captured"), anyMap());
+-        }
+-
+-        @Test
+-        @DisplayName("constructor does not capture when analytics disabled")
+-        void constructorNoCaptureWhenDisabled() {
+-            ApplicationProperties appProps = props(false);
+-
+-            newService(appProps, userService, false, env());
+-
+-            verify(postHog, never()).capture(anyString(), anyString(), anyMap());
+-        }
+-
+-        @Test
+-        @DisplayName("constructor does not capture when posthog explicitly disabled")
+-        void constructorNoCaptureWhenPosthogOff() {
+-            ApplicationProperties appProps = props(true);
+-            appProps.getSystem().setEnablePosthog(false);
+-
+-            newService(appProps, userService, false, env());
+-
+-            verify(postHog, never()).capture(anyString(), anyString(), anyMap());
+-        }
+-
+-        @Test
+-        @DisplayName("constructor swallows exceptions thrown by postHog.capture")
+-        void constructorSwallowsCaptureException() {
+-            ApplicationProperties appProps = props(true);
+-            doThrow(new RuntimeException("boom"))
+-                    .when(postHog)
+-                    .capture(anyString(), anyString(), anyMap());
+-
+-            // Must not propagate; constructor wraps capture in try/catch.
+-            assertDoesNotThrow(() -> newService(appProps, userService, false, env()));
+-        }
+-
+-        @Test
+-        @DisplayName("constructor works with null userService (optional dependency)")
+-        void constructorWithNullUserService() {
+-            ApplicationProperties appProps = props(true);
+-
+-            assertDoesNotThrow(() -> newService(appProps, null, false, env()));
+-            verify(postHog).capture(eq(UUID), eq("system_info_captured"), anyMap());
+-        }
+-    }
+-
+-    @Nested
+-    @DisplayName("captureEvent")
+-    class CaptureEvent {
+-
+-        @Test
+-        @DisplayName("captureEvent forwards to postHog when enabled and injects app_version")
+-        void captureEventWhenEnabled() {
+-            ApplicationProperties appProps = props(true);
+-            PostHogService service = newService(appProps, userService, false, env());
+-            // Reset the constructor's capture so we only assert on captureEvent.
+-            clearInvocations(postHog);
+-
+-            Map<String, Object> properties = new HashMap<>();
+-            properties.put("foo", "bar");
+-            service.captureEvent("my_event", properties);
+-
+-            @SuppressWarnings("unchecked")
+-            ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
+-            verify(postHog).capture(eq(UUID), eq("my_event"), captor.capture());
+-            Map<String, Object> sent = captor.getValue();
+-            assertEquals("bar", sent.get("foo"));
+-            assertEquals(APP_VERSION, sent.get("app_version"));
+-        }
+-
+-        @Test
+-        @DisplayName("captureEvent is a no-op when analytics disabled")
+-        void captureEventWhenDisabled() {
+-            ApplicationProperties appProps = props(false);
+-            PostHogService service = newService(appProps, userService, false, env());
+-            clearInvocations(postHog);
+-
+-            Map<String, Object> properties = new HashMap<>();
+-            service.captureEvent("my_event", properties);
+-
+-            verify(postHog, never()).capture(anyString(), anyString(), anyMap());
+-            // app_version must not be added when disabled (early return).
+-            assertFalse(properties.containsKey("app_version"));
+-        }
+-
+-        @Test
+-        @DisplayName("captureEvent adds app_version key to the provided map")
+-        void captureEventMutatesMap() {
+-            ApplicationProperties appProps = props(true);
+-            PostHogService service = newService(appProps, userService, false, env());
+-            clearInvocations(postHog);
+-
+-            Map<String, Object> properties = new HashMap<>();
+-            service.captureEvent("evt", properties);
+-
+-            assertTrue(properties.containsKey("app_version"));
+-            assertEquals(APP_VERSION, properties.get("app_version"));
+-        }
+-    }
+-
+-    @Nested
+-    @DisplayName("captureServerMetrics")
+-    class CaptureServerMetrics {
+-
+-        private PostHogService disabledService() {
+-            // Keep posthog disabled so the constructor performs no capture; metrics
+-            // methods are independent of the enabled flag.
+-            return newService(props(false), userService, true, env());
+-        }
+-
+-        @Test
+-        @DisplayName("includes core application and system metrics")
+-        void includesCoreMetrics() {
+-            PostHogService service = disabledService();
+-
+-            Map<String, Object> metrics = service.captureServerMetrics();
+-
+-            assertEquals(APP_VERSION, metrics.get("app_version"));
+-            assertEquals(true, metrics.get("mounted_config_dir"));
+-            assertNotNull(metrics.get("os_name"));
+-            assertNotNull(metrics.get("java_version"));
+-            assertTrue(metrics.containsKey("cpu_cores"));
+-            assertTrue(metrics.containsKey("total_memory"));
+-            assertTrue(metrics.containsKey("free_memory"));
+-            assertTrue(metrics.containsKey("process_id"));
+-            assertTrue(metrics.containsKey("jvm_uptime_ms"));
+-            assertTrue(metrics.containsKey("thread_count"));
+-        }
+-
+-        @Test
+-        @DisplayName("deployment_type defaults to JAR when not docker/exe")
+-        void deploymentTypeJar() {
+-            PostHogService service = disabledService();
+-
+-            Map<String, Object> metrics = service.captureServerMetrics();
+-
+-            // In the unit-test environment there is no /.dockerenv and no BROWSER_OPEN.
+-            assertEquals("JAR", metrics.get("deployment_type"));
+-        }
+-
+-        @Test
+-        @DisplayName("deployment_type becomes EXE when BROWSER_OPEN=true")
+-        void deploymentTypeExe() {
+-            MockEnvironment environment = env();
+-            environment.setProperty("BROWSER_OPEN", "true");
+-            PostHogService service = newService(props(false), userService, false, environment);
+-
+-            Map<String, Object> metrics = service.captureServerMetrics();
+-
+-            assertEquals("EXE", metrics.get("deployment_type"));
+-        }
+-
+-        @Test
+-        @DisplayName("BROWSER_OPEN matching is case-insensitive")
+-        void deploymentTypeExeCaseInsensitive() {
+-            MockEnvironment environment = env();
+-            environment.setProperty("BROWSER_OPEN", "TRUE");
+-            PostHogService service = newService(props(false), userService, false, environment);
+-
+-            Map<String, Object> metrics = service.captureServerMetrics();
+-
+-            assertEquals("EXE", metrics.get("deployment_type"));
+-        }
+-
+-        @Test
+-        @DisplayName("mounted_config_dir reflects the configDirMounted flag")
+-        void mountedConfigDirFalse() {
+-            PostHogService service = newService(props(false), userService, false, env());
+-
+-            Map<String, Object> metrics = service.captureServerMetrics();
+-
+-            assertEquals(false, metrics.get("mounted_config_dir"));
+-        }
+-
+-        @Test
+-        @DisplayName("includes total_users_created when userService present")
+-        void includesUserCountWhenUserServicePresent() {
+-            when(userService.getTotalUsersCount()).thenReturn(42L);
+-            PostHogService service = newService(props(false), userService, false, env());
+-
+-            Map<String, Object> metrics = service.captureServerMetrics();
+-
+-            assertEquals(42L, metrics.get("total_users_created"));
+-        }
+-
+-        @Test
+-        @DisplayName("omits total_users_created when userService is null")
+-        void omitsUserCountWhenUserServiceNull() {
+-            PostHogService service = newService(props(false), null, false, env());
+-
+-            Map<String, Object> metrics = service.captureServerMetrics();
+-
+-            assertFalse(metrics.containsKey("total_users_created"));
+-        }
+-
+-        @Test
+-        @DisplayName("always embeds nested application_properties map")
+-        void embedsApplicationProperties() {
+-            PostHogService service = disabledService();
+-
+-            Map<String, Object> metrics = service.captureServerMetrics();
+-
+-            assertTrue(metrics.get("application_properties") instanceof Map);
+-        }
+-    }
+-
+-    @Nested
+-    @DisplayName("captureApplicationProperties")
+-    class CaptureApplicationProperties {
+-
+-        private PostHogService serviceWith(ApplicationProperties appProps) {
+-            // Disable analytics to keep the constructor from capturing.
+-            appProps.getSystem().setEnableAnalytics(false);
+-            return newService(appProps, userService, false, env());
+-        }
+-
+-        @Test
+-        @DisplayName("includes blank-trimmed legal strings only when non-empty")
+-        void legalPropertiesFiltered() {
+-            ApplicationProperties appProps = new ApplicationProperties();
+-            appProps.getLegal().setTermsAndConditions("  https://terms  ");
+-            appProps.getLegal().setPrivacyPolicy(""); // blank -> skipped
+-            PostHogService service = serviceWith(appProps);
+-
+-            Map<String, Object> p = service.captureApplicationProperties();
+-
+-            // String values are trimmed by addIfNotEmpty.
+-            assertEquals("https://terms", p.get("legal_termsAndConditions"));
+-            assertFalse(p.containsKey("legal_privacyPolicy"));
+-            assertFalse(p.containsKey("legal_accessibilityStatement"));
+-        }
+-
+-        @Test
+-        @DisplayName("always reports csrfDisabled true and login booleans")
+-        void securityProperties() {
+-            ApplicationProperties appProps = new ApplicationProperties();
+-            appProps.getSecurity().setEnableLogin(true);
+-            appProps.getSecurity().setLoginAttemptCount(5);
+-            appProps.getSecurity().setLoginResetTimeMinutes(10);
+-            PostHogService service = serviceWith(appProps);
+-
+-            Map<String, Object> p = service.captureApplicationProperties();
+-
+-            assertEquals(true, p.get("security_csrfDisabled"));
+-            assertEquals(true, p.get("security_enableLogin"));
+-            assertEquals(5, p.get("security_loginAttemptCount"));
+-            assertEquals(10L, p.get("security_loginResetTimeMinutes"));
+-            assertEquals("all", p.get("security_loginMethod"));
+-        }
+-
+-        @Test
+-        @DisplayName("oauth2 nested fields are omitted when oauth2 disabled")
+-        void oauth2DisabledOmitsNested() {
+-            ApplicationProperties appProps = new ApplicationProperties();
+-            // oauth2.enabled defaults to false.
+-            PostHogService service = serviceWith(appProps);
+-
+-            Map<String, Object> p = service.captureApplicationProperties();
+-
+-            assertEquals(false, p.get("security_oauth2_enabled"));
+-            assertFalse(p.containsKey("security_oauth2_autoCreateUser"));
+-            assertFalse(p.containsKey("security_oauth2_provider"));
+-        }
+-
+-        @Test
+-        @DisplayName("oauth2 nested fields are included when oauth2 enabled")
+-        void oauth2EnabledIncludesNested() {
+-            ApplicationProperties appProps = new ApplicationProperties();
+-            appProps.getSecurity().getOauth2().setEnabled(true);
+-            appProps.getSecurity().getOauth2().setAutoCreateUser(true);
+-            appProps.getSecurity().getOauth2().setBlockRegistration(false);
+-            appProps.getSecurity().getOauth2().setUseAsUsername("email");
+-            appProps.getSecurity().getOauth2().setProvider("google");
+-            PostHogService service = serviceWith(appProps);
+-
+-            Map<String, Object> p = service.captureApplicationProperties();
+-
+-            assertEquals(true, p.get("security_oauth2_enabled"));
+-            assertEquals(true, p.get("security_oauth2_autoCreateUser"));
+-            assertEquals(false, p.get("security_oauth2_blockRegistration"));
+-            assertEquals("email", p.get("security_oauth2_useAsUsername"));
+-            assertEquals("google", p.get("security_oauth2_provider"));
+-        }
+-
+-        @Test
+-        @DisplayName("system analytics/posthog/scarf booleans are reported")
+-        void systemAnalyticsBooleans() {
+-            ApplicationProperties appProps = new ApplicationProperties();
+-            appProps.getSystem().setEnableAnalytics(true);
+-            appProps.getSystem().setEnablePosthog(true);
+-            appProps.getSystem().setEnableScarf(false);
+-            appProps.getSystem().setDefaultLocale("en-US");
+-            PostHogService service = newService(appProps, userService, false, env());
+-            // Constructor will capture once because analytics is enabled; that's fine.
+-            clearInvocations(postHog);
+-
+-            Map<String, Object> p = service.captureApplicationProperties();
+-
+-            assertEquals("en-US", p.get("system_defaultLocale"));
+-            assertEquals(true, p.get("system_enableAnalytics"));
+-            assertEquals(true, p.get("system_enablePosthog"));
+-            // isScarfEnabled() is false because enableScarf is false.
+-            assertEquals(false, p.get("system_enableScarf"));
+-        }
+-
+-        @Test
+-        @DisplayName("metrics_enabled and autoPipeline output folder included appropriately")
+-        void metricsAndAutoPipeline() {
+-            ApplicationProperties appProps = new ApplicationProperties();
+-            appProps.getMetrics().setEnabled(true);
+-            appProps.getAutoPipeline().setOutputFolder("/tmp/out");
+-            PostHogService service = serviceWith(appProps);
+-
+-            Map<String, Object> p = service.captureApplicationProperties();
+-
+-            assertEquals(true, p.get("metrics_enabled"));
+-            assertEquals("/tmp/out", p.get("autoPipeline_outputFolder"));
+-        }
+-
+-        @Test
+-        @DisplayName("enterprise metadata flag omitted when premium disabled")
+-        void premiumDisabledOmitsMetadata() {
+-            ApplicationProperties appProps = new ApplicationProperties();
+-            // premium.enabled defaults to false.
+-            PostHogService service = serviceWith(appProps);
+-
+-            Map<String, Object> p = service.captureApplicationProperties();
+-
+-            assertEquals(false, p.get("enterpriseEdition_enabled"));
+-            assertFalse(p.containsKey("enterpriseEdition_customMetadata_autoUpdateMetadata"));
+-        }
+-
+-        @Test
+-        @DisplayName("enterprise metadata flag included when premium enabled")
+-        void premiumEnabledIncludesMetadata() {
+-            ApplicationProperties appProps = new ApplicationProperties();
+-            appProps.getPremium().setEnabled(true);
+-            appProps.getPremium().getProFeatures().getCustomMetadata().setAutoUpdateMetadata(true);
+-            PostHogService service = serviceWith(appProps);
+-
+-            Map<String, Object> p = service.captureApplicationProperties();
+-
+-            assertEquals(true, p.get("enterpriseEdition_enabled"));
+-            assertEquals(true, p.get("enterpriseEdition_customMetadata_autoUpdateMetadata"));
+-        }
+-
+-        @Test
+-        @DisplayName("ui appNameNavbar omitted when blank, included when set")
+-        void uiAppNameNavbar() {
+-            ApplicationProperties blankProps = new ApplicationProperties();
+-            // appNameNavbar getter returns null for blank/empty values.
+-            PostHogService blankService = serviceWith(blankProps);
+-            Map<String, Object> blank = blankService.captureApplicationProperties();
+-            assertFalse(blank.containsKey("ui_appNameNavbar"));
+-
+-            ApplicationProperties namedProps = new ApplicationProperties();
+-            namedProps.getUi().setAppNameNavbar("My App");
+-            PostHogService namedService = serviceWith(namedProps);
+-            Map<String, Object> named = namedService.captureApplicationProperties();
+-            assertEquals("My App", named.get("ui_appNameNavbar"));
+-        }
+-
+-        @Test
+-        @DisplayName("returns a non-null map for a fresh ApplicationProperties")
+-        void defaultsProduceNonNullMap() {
+-            PostHogService service = serviceWith(new ApplicationProperties());
+-
+-            Map<String, Object> p = service.captureApplicationProperties();
+-
+-            assertNotNull(p);
+-            // csrfDisabled is always added regardless of config, so map is never empty.
+-            assertTrue(p.containsKey("security_csrfDisabled"));
+-        }
+-    }
+-
+-    @Nested
+-    @DisplayName("Lazy client lifecycle")
+-    class LazyClientLifecycle {
+-
+-        @Test
+-        @DisplayName("client is not created when telemetry is disabled")
+-        void noClientWhenDisabled() {
+-            PostHogService service = newService(props(false), userService, false, env());
+-
+-            verify(postHogClientFactory, never()).create();
+-
+-            service.captureEvent("evt", new HashMap<>());
+-
+-            verify(postHogClientFactory, never()).create();
+-            verify(postHog, never()).capture(anyString(), anyString(), anyMap());
+-        }
+-
+-        @Test
+-        @DisplayName("client is created once and reused when telemetry is enabled")
+-        void clientReusedWhenEnabled() {
+-            PostHogService service = newService(props(true), userService, false, env());
+-            clearInvocations(postHog);
+-
+-            service.captureEvent("one", new HashMap<>());
+-            service.captureEvent("two", new HashMap<>());
+-
+-            verify(postHogClientFactory, times(1)).create();
+-            verify(postHog).capture(eq(UUID), eq("one"), anyMap());
+-            verify(postHog).capture(eq(UUID), eq("two"), anyMap());
+-        }
+-
+-        @Test
+-        @DisplayName("client is created lazily when telemetry is enabled after construction")
+-        void clientCreatedAfterRuntimeEnable() {
+-            ApplicationProperties appProps = props(false);
+-            PostHogService service = newService(appProps, userService, false, env());
+-            verify(postHogClientFactory, never()).create();
+-
+-            appProps.getSystem().setEnableAnalytics(true);
+-            service.captureEvent("evt", new HashMap<>());
+-
+-            verify(postHogClientFactory).create();
+-            verify(postHog).capture(eq(UUID), eq("evt"), anyMap());
+-        }
+-
+-        @Test
+-        @DisplayName("client is shut down when telemetry is disabled at runtime")
+-        void clientShutdownWhenDisabled() {
+-            ApplicationProperties appProps = props(true);
+-            PostHogService service = newService(appProps, userService, false, env());
+-            clearInvocations(postHog);
+-
+-            appProps.getSystem().setEnablePosthog(false);
+-            service.captureEvent("evt", new HashMap<>());
+-
+-            verify(postHog).shutdown();
+-            verify(postHog, never()).capture(anyString(), anyString(), anyMap());
+-        }
+-
+-        @Test
+-        @DisplayName("a fresh client is created if telemetry is re-enabled after a shutdown")
+-        void clientRecreatedAfterReenable() {
+-            PostHog secondClient = mock(PostHog.class);
+-            when(postHogClientFactory.create()).thenReturn(postHog, secondClient);
+-            ApplicationProperties appProps = props(true);
+-            PostHogService service = newDirectService(appProps, userService, false, env());
+-
+-            appProps.getSystem().setEnablePosthog(false);
+-            service.captureEvent("off", new HashMap<>());
+-            appProps.getSystem().setEnablePosthog(true);
+-            service.captureEvent("on", new HashMap<>());
+-
+-            verify(postHogClientFactory, times(2)).create();
+-            verify(postHog).shutdown();
+-            verify(secondClient).capture(eq(UUID), eq("on"), anyMap());
+-        }
+-
+-        @Test
+-        @DisplayName("shutdown() closes a created client and tolerates never creating one")
+-        void shutdownLifecycle() {
+-            PostHogService enabled = newService(props(true), userService, false, env());
+-            enabled.shutdown();
+-            verify(postHog).shutdown();
+-
+-            PostHogService disabled = newService(props(false), userService, false, env());
+-            assertDoesNotThrow(disabled::shutdown);
+-        }
+-
+-        @Test
+-        @DisplayName("client creation failures are swallowed")
+-        void creationFailureSwallowed() {
+-            when(postHogClientFactory.create()).thenThrow(new IllegalStateException("no client"));
+-            PostHogService service = newDirectService(props(true), userService, false, env());
+-
+-            assertDoesNotThrow(() -> service.captureEvent("evt", new HashMap<>()));
+-            verify(postHog, never()).capture(anyString(), anyString(), anyMap());
+-        }
+-
+-        @Test
+-        @DisplayName("shutdown() is final: a later capture does not recreate the client")
+-        void noClientAfterShutdown() {
+-            PostHogService service = newService(props(true), userService, false, env());
+-            service.shutdown();
+-            clearInvocations(postHogClientFactory, postHog);
+-
+-            assertDoesNotThrow(() -> service.captureEvent("late", new HashMap<>()));
+-
+-            verify(postHogClientFactory, never()).create();
+-            verify(postHog, never()).capture(anyString(), anyString(), anyMap());
+-        }
+-    }
+-}
+diff --git a/app/core/src/main/resources/application.properties b/app/core/src/main/resources/application.properties
+index 87afddd..1a28d3e 100644
+--- a/app/core/src/main/resources/application.properties
++++ b/app/core/src/main/resources/application.properties
+@@ -93,8 +93,8 @@ springdoc.swagger-ui.url=/v1/api-docs
+ springdoc.swagger-ui.path=/swagger-ui.html
+ # Force OpenAPI 3.0 specification version
+ springdoc.api-docs.version=OPENAPI_3_0
+-posthog.api.key=phc_fiR65u5j6qmXTYL56MNrLZSWqLaDW74OrZH0Insd2xq
+-posthog.host=https://eu.i.posthog.com
++# offline build: posthog.api.key / posthog.host removed together with the PostHog SDK
++# (telemetry egress). Do not add them back; see OFFLINE_BUILD.md.
+ 
+ spring.main.allow-bean-definition-overriding=true
+ 

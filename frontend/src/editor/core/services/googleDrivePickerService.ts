@@ -384,6 +384,15 @@ export function isGoogleDriveConfigured(
 export function getGoogleDriveConfig(
   backendConfig?: BackendGoogleDriveConfig,
 ): GoogleDriveConfig | null {
+  // offline build: Google Drive open/save talks to accounts.google.com + googleapis.com, so the
+  // integration reports itself unconfigured and the UI hides the entry point.
+  void backendConfig;
+  return null;
+}
+
+function getGoogleDriveConfigLegacy(
+  backendConfig?: BackendGoogleDriveConfig,
+): GoogleDriveConfig | null {
   // If backend config is provided, use it exclusively (don't fall back to env vars)
   if (backendConfig) {
     if (backendConfig.enabled === false) {

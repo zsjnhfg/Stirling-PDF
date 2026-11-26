@@ -195,8 +195,8 @@ public class AppConfig {
     @Bean(name = "analyticsEnabled")
     @Scope("request")
     public boolean analyticsEnabled() {
-        if (applicationProperties.getPremium().isEnabled()) return true;
-        return applicationProperties.getSystem().isAnalyticsEnabled();
+        // offline build: usage analytics stays off regardless of premium/config flags
+        return false;
     }
 
     @Bean(name = "StirlingPDFLabel")
@@ -254,12 +254,14 @@ public class AppConfig {
 
     @Bean(name = "scarfEnabled")
     public boolean scarfEnabled() {
-        return applicationProperties.getSystem().isScarfEnabled();
+        // offline build: Scarf telemetry pixel is never enabled (no external requests)
+        return false;
     }
 
     @Bean(name = "posthogEnabled")
     public boolean posthogEnabled() {
-        return applicationProperties.getSystem().isPosthogEnabled();
+        // offline build: PostHog product analytics is always off, whatever the config says
+        return false;
     }
 
     @Bean(name = "machineType")

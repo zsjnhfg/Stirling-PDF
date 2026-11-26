@@ -44,6 +44,12 @@ import stirling.software.officeconvert.topdf.WebAssets;
 @RequiredArgsConstructor
 public class ConvertWebsiteToPDF {
 
+    /**
+     * offline build: this endpoint's whole job is fetching a remote page, so it is never enabled -
+     * not even when {@code system.enableUrlToPDF: true} is set in settings.yml.
+     */
+    private static final boolean OFFLINE_BUILD = !Boolean.getBoolean("stirling.offline.disabled");
+
     private final CustomPDFDocumentFactory pdfDocumentFactory;
     private final OfficeToPdfService officeToPdfService;
     private final ApplicationProperties applicationProperties;
@@ -75,7 +81,7 @@ public class ConvertWebsiteToPDF {
         URI location = null;
         HttpStatus status = HttpStatus.SEE_OTHER;
 
-        if (!applicationProperties.getSystem().isEnableUrlToPDF()) {
+        if (OFFLINE_BUILD || !applicationProperties.getSystem().isEnableUrlToPDF()) {
             location =
                     uriComponentsBuilder
                             .queryParam("error", "error.endpointDisabled")

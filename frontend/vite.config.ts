@@ -729,7 +729,8 @@ export default defineConfig(async ({ mode, command }) => {
       rollupOptions: {
         input: {
           index: path.resolve(__dirname, "index.html"),
-          "msal-redirect": path.resolve(__dirname, "msal-redirect.html"),
+          // offline build: the msal-redirect entry (Microsoft Entra ID login redirect) is not
+          // built or shipped - see OFFLINE_BUILD.md
         },
         output: {
           assetFileNames: mjsToJsAssetFileNames,

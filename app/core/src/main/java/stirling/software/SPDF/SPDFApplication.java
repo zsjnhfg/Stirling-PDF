@@ -60,6 +60,8 @@ public class SPDFApplication {
     }
 
     public static void main(String[] args) throws IOException, InterruptedException {
+        // offline build: refuse all outbound DNS/proxy egress before anything else starts
+        stirling.software.common.offline.OfflineNetworkGuard.install();
         JpdfiumNativePreloader.preloadBundledNatives();
         SpringApplication app = new SpringApplication(SPDFApplication.class);
 

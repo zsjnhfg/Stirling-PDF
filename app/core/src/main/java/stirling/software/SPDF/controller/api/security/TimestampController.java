@@ -29,10 +29,12 @@ import org.bouncycastle.tsp.TimeStampRequestGenerator;
 import org.bouncycastle.tsp.TimeStampResponse;
 import org.bouncycastle.tsp.TimeStampToken;
 import org.springframework.core.io.Resource;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.server.ResponseStatusException;
 
 import io.swagger.v3.oas.annotations.Operation;
 
@@ -57,6 +59,13 @@ import stirling.software.common.util.WebResponseUtils;
 @SecurityApi
 @RequiredArgsConstructor
 public class TimestampController {
+
+    /**
+     * offline build: a document timestamp can only be obtained by sending the document hash to a
+     * remote TSA, which this build never does. Kept as a non-constant field on purpose so that the
+     * (now unreachable) upstream code below still compiles.
+     */
+    private static final boolean OFFLINE_BUILD = !Boolean.getBoolean("stirling.offline.disabled");
 
     static {
         Security.addProvider(new BouncyCastleProvider());
@@ -99,6 +108,11 @@ public class TimestampController {
                             + " it.")
     public ResponseEntity<Resource> timestampPdf(@ModelAttribute TimestampPdfRequest request)
             throws Exception {
+        if (OFFLINE_BUILD) {
+            throw new ResponseStatusException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "Offline build: remote timestamp (TSA) requests are disabled");
+        }
         MultipartFile inputFile = request.getFileInput();
         ApplicationProperties.Security.Timestamp tsConfig =
                 applicationProperties.getSecurity().getTimestamp();

@@ -1,0 +1,146 @@
+diff --git a/frontend/src/editor/core/tools/pdfTextEditor/components/TextRunOverlay.tsx b/frontend/src/editor/core/tools/pdfTextEditor/components/TextRunOverlay.tsx
+index edbea24..9fdbc7d 100644
+--- a/frontend/src/editor/core/tools/pdfTextEditor/components/TextRunOverlay.tsx
++++ b/frontend/src/editor/core/tools/pdfTextEditor/components/TextRunOverlay.tsx
+@@ -36,6 +36,7 @@ import {
+   toOpaqueCss,
+ } from "@editor/tools/pdfTextEditor/util/canvasBackground";
+ import { buildExactLines } from "@editor/tools/pdfTextEditor/util/exactLayout";
++import { shouldShowGlyphs } from "@editor/tools/pdfTextEditor/util/glyphVisibility";
+ import { stackLineBoxes } from "@editor/tools/pdfTextEditor/util/lineLayout";
+ import {
+   isLinePainted,
+@@ -890,11 +891,25 @@ export function TextRunOverlay({
+   const flowLeft = anchor.x * scale;
+ 
+   const invisible = run.renderMode === RENDER_MODE_INVISIBLE;
+-  const showsGlyphs = (dragging || stalled) && !invisible;
++  // The box holds text the page has not rasterised yet (typing, before the engine
++  // re-measures). Upstream left the overlay transparent here and let the raster
++  // catch up; that window is exactly where typed characters look missing and the
++  // caret drifts onto glyphs that were never re-rendered.
++  const editedNotRasterised = touched && !freshExact;
++  const showsGlyphs = shouldShowGlyphs({
++    dragging,
++    stalled,
++    edited: editedNotRasterised,
++    invisible,
++  });
+ 
+   const singleLine = (run.paragraphLineCount ?? 1) <= 1;
++  // Only the drag/stall chip stretches its text to the box width; typed text keeps
++  // the PDF's own advances, otherwise the box would squash the characters the user
++  // is entering together with the caret.
++  const chipPreview = dragging || stalled;
+   const fit =
+-    !exact && showsGlyphs && singleLine
++    !exact && chipPreview && singleLine
+       ? fitTextToWidth(
+           run.text,
+           measureMaxLineWidth(run.text, font),
+diff --git a/frontend/src/editor/core/tools/pdfTextEditor/util/glyphVisibility.test.ts b/frontend/src/editor/core/tools/pdfTextEditor/util/glyphVisibility.test.ts
+new file mode 100644
+index 0000000..266da04
+--- /dev/null
++++ b/frontend/src/editor/core/tools/pdfTextEditor/util/glyphVisibility.test.ts
+@@ -0,0 +1,58 @@
++import { describe, expect, it } from "vitest";
++import { shouldShowGlyphs } from "./glyphVisibility";
++
++describe("shouldShowGlyphs", () => {
++  it("hides the overlay glyphs while the page raster shows the current text", () => {
++    expect(
++      shouldShowGlyphs({
++        dragging: false,
++        stalled: false,
++        edited: false,
++        invisible: false,
++      }),
++    ).toBe(false);
++  });
++
++  it("shows the overlay glyphs as soon as the box holds text the page has not rasterised", () => {
++    // Regression: this window used to stay transparent, so typed characters were
++    // invisible and the caret sat on stale glyphs until the engine caught up.
++    expect(
++      shouldShowGlyphs({
++        dragging: false,
++        stalled: false,
++        edited: true,
++        invisible: false,
++      }),
++    ).toBe(true);
++  });
++
++  it("still shows the drag chip and the stalled run", () => {
++    expect(
++      shouldShowGlyphs({
++        dragging: true,
++        stalled: false,
++        edited: false,
++        invisible: false,
++      }),
++    ).toBe(true);
++    expect(
++      shouldShowGlyphs({
++        dragging: false,
++        stalled: true,
++        edited: false,
++        invisible: false,
++      }),
++    ).toBe(true);
++  });
++
++  it("never paints an invisible (OCR) text layer, whatever else is true", () => {
++    expect(
++      shouldShowGlyphs({
++        dragging: true,
++        stalled: true,
++        edited: true,
++        invisible: true,
++      }),
++    ).toBe(false);
++  });
++});
+diff --git a/frontend/src/editor/core/tools/pdfTextEditor/util/glyphVisibility.ts b/frontend/src/editor/core/tools/pdfTextEditor/util/glyphVisibility.ts
+new file mode 100644
+index 0000000..29b66f1
+--- /dev/null
++++ b/frontend/src/editor/core/tools/pdfTextEditor/util/glyphVisibility.ts
+@@ -0,0 +1,36 @@
++/**
++ * Whether the overlay should paint the run's text itself (with an editing mask
++ * underneath) instead of staying transparent and letting the page raster show
++ * through.
++ *
++ * On the page raster the text is crisp and in the real PDF font, so the overlay
++ * hides its own glyphs and only draws a caret. That only works while the raster
++ * still shows the run's CURRENT text. As soon as the box holds different text -
++ * the engine re-measures pen positions and re-rasterises a moment later - the
++ * raster is stale and the transparent overlay leaves the user typing into
++ * invisible text, with a caret that sits on glyphs the page no longer shows.
++ *
++ * Showing the overlay's own glyphs in that window keeps the typed characters
++ * visible and keeps the caret anchored to the text it is actually editing; the
++ * mask it draws at the same time hides the stale ink underneath.
++ */
++export interface GlyphVisibilityArgs {
++  /** The box is being dragged, so it reads as a floating chip. */
++  dragging: boolean;
++  /** The run has fallen behind its own page render for longer than the stall budget. */
++  stalled: boolean;
++  /** The box's text differs from the text the page currently has rasterised. */
++  edited: boolean;
++  /** The run is an invisible text layer (OCR); it must never be painted. */
++  invisible: boolean;
++}
++
++export function shouldShowGlyphs({
++  dragging,
++  stalled,
++  edited,
++  invisible,
++}: GlyphVisibilityArgs): boolean {
++  if (invisible) return false;
++  return dragging || stalled || edited;
++}

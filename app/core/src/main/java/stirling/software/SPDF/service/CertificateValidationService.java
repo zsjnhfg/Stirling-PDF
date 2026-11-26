@@ -107,12 +107,13 @@ public class CertificateValidationService {
         ApplicationProperties.Security.Validation validation =
                 applicationProperties.getSecurity().getValidation();
 
-        // Enable JDK fetching of OCSP/CRLDP if allowed
+        // offline build: AIA / OCSP / CRL fetching is a network call (it downloads issuers and
+        // revocation lists from the certificate itself), so it stays disabled no matter what the
+        // configuration says. Local trust anchors and locally supplied revocation data still work.
         if (validation.isAllowAIA()) {
-            java.security.Security.setProperty("ocsp.enable", "true");
-            System.setProperty("com.sun.security.enableCRLDP", "true");
-            System.setProperty("com.sun.security.enableAIAcaIssuers", "true");
-            log.info("Enabled AIA certificate fetching and revocation checking");
+            log.warn(
+                    "security.validation.allowAIA is ignored: offline build never fetches OCSP/CRL/AIA"
+                            + " over the network");
         }
 
         // Trust only what we explicitly opt into. Desktop follows the same flags as the server -
@@ -534,8 +535,23 @@ public class CertificateValidationService {
         }
     }
 
-    /** Simple HTTP(S) fetch with sane timeouts. */
+    /**
+     * offline build: remote trust-list download is disabled.
+     *
+     * <p>Upstream fetched the AATL/EU-TL bundles from the internet here. Callers expect {@code
+     * null} when a list is unavailable and simply skip that optional trust source, so returning
+     * {@code null} keeps every code path working without any network traffic.
+     */
     private byte[] downloadTrustList(String urlStr) {
+        log.warn(
+                "offline build: refusing to download remote trust list {} - using locally bundled"
+                        + " trust stores only",
+                urlStr);
+        return null;
+    }
+
+    /** Simple HTTP(S) fetch with sane timeouts. */
+    private byte[] downloadTrustListLegacy(String urlStr) {
         HttpURLConnection conn = null;
         try {
             URL url = URI.create(urlStr).toURL();

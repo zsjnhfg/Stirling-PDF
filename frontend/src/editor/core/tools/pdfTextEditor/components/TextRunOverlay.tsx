@@ -36,6 +36,7 @@ import {
   toOpaqueCss,
 } from "@editor/tools/pdfTextEditor/util/canvasBackground";
 import { buildExactLines } from "@editor/tools/pdfTextEditor/util/exactLayout";
+import { shouldShowGlyphs } from "@editor/tools/pdfTextEditor/util/glyphVisibility";
 import { stackLineBoxes } from "@editor/tools/pdfTextEditor/util/lineLayout";
 import {
   isLinePainted,
@@ -890,11 +891,25 @@ export function TextRunOverlay({
   const flowLeft = anchor.x * scale;
 
   const invisible = run.renderMode === RENDER_MODE_INVISIBLE;
-  const showsGlyphs = (dragging || stalled) && !invisible;
+  // The box holds text the page has not rasterised yet (typing, before the engine
+  // re-measures). Upstream left the overlay transparent here and let the raster
+  // catch up; that window is exactly where typed characters look missing and the
+  // caret drifts onto glyphs that were never re-rendered.
+  const editedNotRasterised = touched && !freshExact;
+  const showsGlyphs = shouldShowGlyphs({
+    dragging,
+    stalled,
+    edited: editedNotRasterised,
+    invisible,
+  });
 
   const singleLine = (run.paragraphLineCount ?? 1) <= 1;
+  // Only the drag/stall chip stretches its text to the box width; typed text keeps
+  // the PDF's own advances, otherwise the box would squash the characters the user
+  // is entering together with the caret.
+  const chipPreview = dragging || stalled;
   const fit =
-    !exact && showsGlyphs && singleLine
+    !exact && chipPreview && singleLine
       ? fitTextToWidth(
           run.text,
           measureMaxLineWidth(run.text, font),
