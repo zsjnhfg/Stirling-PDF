@@ -243,3 +243,24 @@ bash offline-build/refresh-patches.sh      # 按路径分组重新生成 patches
 * 企业版功能（多用户、审计、License、MCP 连接器）不在编译产物中；
 * OCR 只使用本地 `tessdata` 目录里的语言包，需要离线拷贝；
 * 首次启动仍会在 `./configs` 下创建本地 H2 库与配置文件（纯本地文件，无网络）。
+
+---
+
+## 10. 验证记录（2026-11-26）
+
+| 项 | 结果 |
+| --- | --- |
+| 构建 | `gradle -PSTIRLING_FLAVOR=core -PbuildWithFrontend=true :stirling-pdf:bootJar` → `BUILD SUCCESSFUL`，`app/core/build/libs/stirling-pdf-3.5.0.jar` = 235 MB（含 SPA） |
+| 启动 | `Started SPDFApplication in 5.497 seconds`，日志首行为 `OFFLINE MODE active: DNS lookups for non-local hosts are refused, proxies disabled` |
+| 进程套接字 | `Get-NetTCPConnection -OwningProcess <pid>` → 只有 1 条 `Listen:8089`，`Established/SynSent` = 0 |
+| 浏览器审计 | `offline-build/verify-offline.mjs` 遍历首页 + 文字编辑器 + merge/compress/ocr → `EXTERNAL REQUESTS: none`，`FAILED REQUESTS: none` |
+| 核心功能 | `POST /api/v1/general/rotate-pdf` = 200，返回 1.7 KB 有效 PDF |
+| 状态接口 | `GET /api/v1/info/status` = 200 `{"version":"3.5.0","status":"UP"}` |
+| TSA 时间戳 | `POST /api/v1/security/timestamp-pdf` = 503 `Offline build: remote timestamp (TSA) requests are disabled` |
+| URL→PDF | `POST /api/v1/convert/url/pdf` = 403/disabled（离线版恒定关闭） |
+| 前端单测（文字编辑器） | 2,490 条全部通过 |
+| 前端 e2e（stubbed） | 573 条（571 通过 / 2 skipped），含 caret-drift、edit-mask、clip-path、clipped-image、double-edit |
+| 新增单测 | `util/glyphVisibility.test.ts` 4 条通过 |
+| 补丁自检 | `git apply --check --reverse` 对 7 个补丁全部 OK |
+
+验证脚本与截图：`offline-build/verify-offline.mjs`（跑法见第 7 节）。
