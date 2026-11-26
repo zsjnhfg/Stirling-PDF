@@ -21,10 +21,11 @@ Environment="SPRING_SERVLET_MULTIPART_MAX_REQUEST_SIZE=2000MB"
 # Keep temp files next to the data dir instead of /tmp (often a small tmpfs).
 Environment="STIRLING_TEMPFILES_DIRECTORY=/opt/stirling-pdf/data/tmp"
 
-# Bind to loopback only: Nginx terminates TLS and enforces authentication. The
-# core flavor has no login of its own, so this must never listen on 0.0.0.0.
+# Listens on all interfaces: this deployment has no authentication layer (chosen
+# on purpose, office LAN only). If you ever add Nginx + auth in front, switch this
+# to --server.address=127.0.0.1 so the app is only reachable through the proxy.
 ExecStart=/opt/jdk-25/bin/java -jar /opt/stirling-pdf/app/stirling-pdf-3.5.0.jar \
-    --server.address=127.0.0.1 --server.port=${SERVER_PORT}
+    --server.address=0.0.0.0 --server.port=${SERVER_PORT}
 
 Restart=on-failure
 RestartSec=5

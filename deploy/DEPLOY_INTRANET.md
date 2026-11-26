@@ -5,20 +5,22 @@
 
 ---
 
-## 0. 先明确一件事：这个版本没有登录
+## 0. 拓扑（本项目按"内网直连、不做登录"落地）
 
-core flavor 把 `proprietary`（用户库 / 登录 / SSO / License）整块排除了，所以：
-
-* 应用本身**没有任何身份认证**，谁能访问端口谁就能用；
-* 因此**不要**直接 `0.0.0.0:8080` 暴露给办公网，必须在反向代理层加认证（见第 4 节），或只监听内网指定网段。
-
-推荐拓扑：
+core flavor 把 `proprietary`（用户库 / 登录 / SSO / License）整块排除了，所以应用**本身没有任何身份认证**。
+本项目选择**不加认证，办公网内部直接使用**，因此按下面的方式暴露：
 
 ```
-办公网用户 → Nginx(443, 认证) → 127.0.0.1:8080 (Stirling-PDF)
+办公网用户 ──► http://<服务器IP>:8080         （方案 A，最简，推荐先用这个）
+办公网用户 ──► http://pdf.huole.local         （方案 B，套一层无认证 Nginx，好处是 80 端口 + 放宽上传/超时）
 ```
 
----
+两条硬性提醒：
+
+* 只在内网开放：**不要**做端口映射到公网，也不要在边界防火墙上放行 8080；
+* 应用会处理任意 PDF，属于"可上传内容"的服务，**别把它暴露给不受控网段**。
+
+如果以后需要登录，`deploy/nginx/stirling-pdf.conf` 里有 Basic Auth 版本，加一行 `auth_basic` 即可，见第 4 节。
 
 ## 1. 运行环境
 
@@ -108,38 +110,34 @@ powershell -ExecutionPolicy Bypass -File deploy\windows\install-service.ps1 `
 
 ---
 
-## 4. 反向代理 + 访问控制
+## 4. 反向代理（可选，但建议）
 
-### 4.1 方案 A：Basic Auth（最快，10 分钟）
+不套 Nginx 也能用（方案 A，直接访问 `http://<IP>:8080`）。套一层的好处：80 端口/域名、放宽上传体积与超时、以后加认证只改代理。
 
 ```bash
-sudo apt install -y nginx apache2-utils
-sudo htpasswd -c /etc/nginx/.htpasswd pdfuser     # 再按需追加更多账号
-sudo cp deploy/nginx/stirling-pdf.conf /etc/nginx/sites-available/
+sudo apt install -y nginx
+sudo cp deploy/nginx/stirling-pdf-noauth.conf /etc/nginx/sites-available/stirling-pdf.conf
 sudo ln -s /etc/nginx/sites-available/stirling-pdf.conf /etc/nginx/sites-enabled/
+# 把 conf 里的 server_name 改成你的内网域名，或直接用 IP 访问
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
-### 4.2 方案 B：AD 域账号（HUOLE.COM，适合 ~380 用户）
+套了代理后，把应用改回只监听回环（更安全）：`--server.address=127.0.0.1`。
 
-Nginx 官方包不含 LDAP 模块，二选一：
+### 以后要加认证
 
-1. **nginx-ldap-auth-daemon**（Python，轻量，Ubuntu 可直接跑）
-   下载 `nginx-ldap-auth-daemon.py`，指向 `ldap://<DC>:389`、`dc=huole,dc=com`，
-   Nginx 侧配 `auth_request /auth-proxy;`。
-2. **oauth2-proxy + LDAP**：适合以后要接单点登录；配置更重，但用户体验最好。
+| 方案 | 做法 |
+| --- | --- |
+| Basic Auth | 换用 `deploy/nginx/stirling-pdf.conf`（已含 `auth_basic`），`sudo htpasswd -c /etc/nginx/.htpasswd pdfuser` |
+| AD 域账号（HUOLE.COM） | 用 `nginx-ldap-auth-daemon` 或 `oauth2-proxy` + LDAP，`auth_request` 转发 |
 
-> 建议先上方案 A 把功能用起来，等确认大家常用哪些工具，再换方案 B。
-
-### 4.3 代理必须放宽的三个参数
+### 代理必须放宽的三个参数
 
 ```nginx
 client_max_body_size 2000m;      # 与 spring.servlet.multipart.max-file-size 对齐
 proxy_read_timeout   1200s;      # OCR / 大批量转换很慢，默认 60s 会 504
 proxy_request_buffering off;     # 大文件直传，避免 Nginx 先落盘再转发
 ```
-
----
 
 ## 5. 离线验证（部署后必做）
 
